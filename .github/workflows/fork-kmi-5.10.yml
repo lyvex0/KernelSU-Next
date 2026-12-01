@@ -1,0 +1,29 @@
+name: Fork build android12-5.10
+
+# Fork-specific build: only the KMI this device uses (Honor 90, GKI 5.10.236).
+# Upstream Build Manager still builds every KMI; this one is the quick module build.
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - "kernel/**"
+      - ".github/workflows/fork-kmi-5.10.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lkm-ksu:
+    name: kernelsu.ko (android12-5.10)
+    uses: ./.github/workflows/ddk-lkm-ksu.yml
+    with:
+      kmi: android12-5.10
+
+  lkm-susfs:
+    name: susfs_guard_lkm.ko (android12-5.10)
+    uses: ./.github/workflows/ddk-lkm-susfs.yml
+    with:
+      kmi: android12-5.10
