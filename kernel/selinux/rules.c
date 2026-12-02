@@ -13,6 +13,7 @@
 #include "sepolicy.h"
 #include "ss/services.h"
 #include "linux/lsm_audit.h" // IWYU pragma: keep
+#include "netlabel.h"
 #include "xfrm.h"
 
 struct selinux_policy *backup_sepolicy;
@@ -39,7 +40,35 @@ static void reset_avc_cache(u32 seqno)
     selnl_notify_policyload(seqno);
     selinux_status_update_policyload(&selinux_state, seqno);
 #endif
+    selinux_netlbl_cache_invalidate();
     selinux_xfrm_notify_policyload();
+}
+
+/*
+ * security_load_policy() -> selinux_policy_commit() refreshes the cached
+ * policy capabilities in selinux_state from the new policydb.  When the
+ * policy is swapped by hand (late load / dynamic sepolicy), that refresh is
+ * skipped and whatever happens to sit in selinux_state.policycap[] stays
+ * there.  This matters for late-load setups: an exploit that grants itself
+ * permissive with an 8-byte store to selinux_state+0 also overwrites the
+ * neighbouring policycap[] bytes (they start at +3 on 5.10), e.g. turning
+ * on always_check_network.  Every egress packet is then checked as an
+ * unlabeled secmark and dropped while enforcing, i.e. the network dies even
+ * though the policy itself is stock.  Mirror selinux_policy_commit() here.
+ */
+static void refresh_policycaps(struct policydb *db)
+{
+    unsigned int i;
+
+    for (i = 0; i < __POLICYDB_CAPABILITY_MAX; i++)
+        WRITE_ONCE(selinux_state.policycap[i],
+                   !!ebitmap_get_bit(&db->policycaps, i));
+
+#ifdef POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE
+    selinux_state.android_netlink_route = db->android_netlink_route;
+    selinux_state.android_netlink_getneigh = db->android_netlink_getneigh;
+    selinux_nlmsg_init();
+#endif
 }
 
 void apply_kernelsu_rules()
@@ -172,6 +201,7 @@ void apply_kernelsu_rules()
     // Return value ignored: the policy is published either way.
     ksu_policydb_fixup_len(db, "apply_kernelsu_rules");
     rcu_assign_pointer(selinux_state.policy, pol);
+    refresh_policycaps(db);
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
@@ -552,6 +582,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
         pr_warn("failed to carry original type metadata, use backup lookups\n");
 
     rcu_assign_pointer(selinux_state.policy, pol);
+    refresh_policycaps(db);
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
