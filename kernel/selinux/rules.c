@@ -12,8 +12,9 @@
 #include "selinux.h"
 #include "sepolicy.h"
 #include "ss/services.h"
+#include "ss/ebitmap.h"
 #include "linux/lsm_audit.h" // IWYU pragma: keep
-#include "netlabel.h"
+#include "linux/kernel.h"
 #include "xfrm.h"
 
 struct selinux_policy *backup_sepolicy;
@@ -40,7 +41,6 @@ static void reset_avc_cache(u32 seqno)
     selnl_notify_policyload(seqno);
     selinux_status_update_policyload(&selinux_state, seqno);
 #endif
-    selinux_netlbl_cache_invalidate();
     selinux_xfrm_notify_policyload();
 }
 
@@ -54,21 +54,18 @@ static void reset_avc_cache(u32 seqno)
  * neighbouring policycap[] bytes (they start at +3 on 5.10), e.g. turning
  * on always_check_network.  Every egress packet is then checked as an
  * unlabeled secmark and dropped while enforcing, i.e. the network dies even
- * though the policy itself is stock.  Mirror selinux_policy_commit() here.
+ * though the policy itself is stock.  Restore those cached bits here, like
+ * selinux_policy_commit() does after a normal policy load.
  */
 static void refresh_policycaps(struct policydb *db)
 {
     unsigned int i;
 
-    for (i = 0; i < __POLICYDB_CAPABILITY_MAX; i++)
+    /* The capability enum was renamed after 5.10; derive the size from the
+     * state array itself so this builds against every supported KMI. */
+    for (i = 0; i < ARRAY_SIZE(selinux_state.policycap); i++)
         WRITE_ONCE(selinux_state.policycap[i],
                    !!ebitmap_get_bit(&db->policycaps, i));
-
-#ifdef POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE
-    selinux_state.android_netlink_route = db->android_netlink_route;
-    selinux_state.android_netlink_getneigh = db->android_netlink_getneigh;
-    selinux_nlmsg_init();
-#endif
 }
 
 void apply_kernelsu_rules()
