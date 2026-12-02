@@ -21,6 +21,10 @@ jobs:
     uses: ./.github/workflows/ddk-lkm-ksu.yml
     with:
       kmi: android12-5.10
+      # Pin the manager package so the kernel crowns the CI-built
+      # com.rifsxd.ksunext APK via throne_tracker (the fork does not
+      # enforce the upstream certificate hash for a pinned package).
+      manager_package: com.rifsxd.ksunext
 
   lkm-susfs:
     name: susfs_guard_lkm.ko (android12-5.10)
