@@ -90,6 +90,31 @@ module_param_named(norc, ksu_no_custom_rc, bool, 0);
 #ifdef MODULE
 bool ksu_bundled = false;
 module_param_named(bundled, ksu_bundled, bool, 0);
+
+/*
+ * GhostLock (honor90) late-load chain.
+ *
+ * The exploit hijacks boot_id's ctl_table.data as its arbitrary R/W channel
+ * and never restores it, so userspace reading /proc/sys/kernel/random/boot_id
+ * gets volatile kernel memory and libcutils' /dev/ashmem<boot_id> lookup
+ * fails, which crashes apps on start. Both the ctl_table entry and the real
+ * sysctl_bootid buffer are statics stripped from kallsyms, so the loader
+ * passes their link+slide runtime addresses as module parameters.
+ */
+static unsigned long bootid_ctl;
+module_param(bootid_ctl, ulong, 0);
+static unsigned long bootid_buf;
+module_param(bootid_buf, ulong, 0);
+
+static void __init restore_bootid(void)
+{
+	if (!bootid_ctl || !bootid_buf)
+		return;
+	/* struct ctl_table: procname @ +0, data @ +8 (device-verified layout) */
+	*(void **)(bootid_ctl + 8) = (void *)bootid_buf;
+	pr_info("boot_id ctl.data restored (ctl=0x%lx buf=0x%lx)\n", bootid_ctl,
+		bootid_buf);
+}
 #endif
 
 int __init kernelsu_init(void)
@@ -171,6 +196,7 @@ int __init kernelsu_init(void)
 		pr_info("late load mode, skipping kprobe hooks\n");
 
 		apply_kernelsu_rules();
+		restore_bootid();
 		cache_sid();
 		setup_ksu_cred();
 
@@ -193,10 +219,15 @@ int __init kernelsu_init(void)
 
 		ksu_feature_apply_forced();
 
-		if (!getenforce()) {
-			pr_info("Permissive SELinux, enforcing\n");
-			setenforce(true);
-		}
+		/*
+		 * Do not re-enforce here. The GhostLock loader keeps SELinux
+		 * permissive while it installs ksud, runs the module stages and
+		 * loads the susfs LKM, then flips enforcing back as its last
+		 * step. Enforcing this early leaves the exploit's root shell
+		 * unable to exec programs or write files.
+		 */
+		if (!getenforce())
+			pr_info("keeping permissive until the loader enforces\n");
 
 	} else {
 		ksu_syscall_hook_manager_init();
